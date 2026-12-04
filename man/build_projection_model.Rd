@@ -15,7 +15,9 @@ build_projection_model(history, method = "lm")
 Fitted model object
 }
 \description{
-Fits a linear regression model to predict daily streams.
+Fits a strictly causal log-scale autoregressive linear or GAM model to
+predict daily streams using lagged (\verb{<= t-1}) rolling windows and calendar
+effects.
 }
 \examples{
 \dontrun{

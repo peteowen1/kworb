@@ -6,6 +6,9 @@
 #'
 #' @param history tibble with date and streams columns (from aggregate_global_streams)
 #' @param windows Vector of window sizes in days (default: c(7, 14, 30))
+#' @param lag_by Non-negative integer days to lag `streams` before computing
+#'   rolling means (default `0L` for descriptive summaries; set `1L` for
+#'   strictly causal forecasting features so day `t`'s target never enters day `t`).
 #' @return tibble with additional rolling_Xday columns
 #' @export
 #' @examples
@@ -14,9 +17,11 @@
 #' global <- aggregate_global_streams(history)
 #' with_rolling <- calculate_rolling_stats(global)
 #' }
-calculate_rolling_stats <- function(history, windows = c(7, 14, 30)) {
+calculate_rolling_stats <- function(history, windows = c(7, 14, 30), lag_by = 0L) {
 # Ensure sorted by date
 history <- dplyr::arrange(history, date)
+lag_by <- max(0L, as.integer(lag_by))
+src <- if (lag_by > 0L) dplyr::lag(history$streams, lag_by) else history$streams
 
 # Use slider if available, otherwise base R
 use_slider <- requireNamespace("slider", quietly = TRUE)
@@ -26,7 +31,7 @@ for (window in windows) {
 
   if (use_slider) {
     history[[col_name]] <- slider::slide_dbl(
-      history$streams,
+      src,
       mean,
       .before = window - 1,
       .complete = TRUE
@@ -36,7 +41,7 @@ for (window in windows) {
     n <- nrow(history)
     rolling <- rep(NA_real_, n)
     for (i in window:n) {
-      rolling[i] <- mean(history$streams[(i - window + 1):i])
+      rolling[i] <- mean(src[(i - window + 1):i])
     }
     history[[col_name]] <- rolling
   }
@@ -88,27 +93,34 @@ if ("country" %in% names(history)) {
 # Ensure sorted
 history <- dplyr::arrange(history, date)
 
-# Add rolling stats
-history <- calculate_rolling_stats(history)
+# Add STRICTLY CAUSAL rolling stats (lagged by 1 day so day t target never leaks!)
+history <- calculate_rolling_stats(history, lag_by = 1L)
 
 # Add temporal features
 temporal <- create_temporal_features(history$date)
 history <- dplyr::left_join(history, temporal, by = "date")
 
-# Add lag features
+# Add strictly causal lag features (all computed from <= t - 1 only!)
 history <- history |>
   dplyr::mutate(
     lag_1 = dplyr::lag(streams, 1),
+    lag_2 = dplyr::lag(streams, 2),
     lag_7 = dplyr::lag(streams, 7),
+    lag_8 = dplyr::lag(streams, 8),
     lag_14 = dplyr::lag(streams, 14),
-    pct_change_1 = (streams - lag_1) / lag_1,
-    pct_change_7 = (streams - lag_7) / lag_7
+    pct_change_1 = (lag_1 - lag_2) / pmax(lag_2, 1),
+    pct_change_7 = (lag_1 - lag_8) / pmax(lag_8, 1),
+    log_lag_1 = log1p(pmax(lag_1, 0)),
+    log_lag_7 = log1p(pmax(lag_7, 0)),
+    log_rolling_7day = log1p(pmax(rolling_7day, 0)),
+    log_rolling_14day = log1p(pmax(rolling_14day, 0)),
+    log_rolling_30day = log1p(pmax(rolling_30day, 0))
   )
 
-# Add momentum (ratio of short to long term average)
+# Add strictly causal momentum (ratio of lagged short to long term average)
 history <- history |>
   dplyr::mutate(
-    momentum_7_30 = rolling_7day / rolling_30day
+    momentum_7_30 = rolling_7day / pmax(rolling_30day, 1)
   )
 
 history
@@ -116,7 +128,9 @@ history
 
 #' Build stream projection model
 #'
-#' Fits a linear regression model to predict daily streams.
+#' Fits a strictly causal log-scale autoregressive linear or GAM model to
+#' predict daily streams using lagged (`<= t-1`) rolling windows and calendar
+#' effects.
 #'
 #' @param history tibble with stream history (raw or with features)
 #' @param method Model type: "lm" (default), or "gam" (requires mgcv)
@@ -130,23 +144,24 @@ history
 build_projection_model <- function(history, method = "lm") {
 method <- match.arg(method, c("lm", "gam"))
 
-# Prepare features if not already done
-if (!"rolling_7day" %in% names(history)) {
+# Prepare strictly causal features if not already done
+if (!"log_rolling_7day" %in% names(history)) {
   history <- prepare_model_features(history)
 }
 
-# Remove rows with NAs (from rolling calculations)
+# Remove rows with NAs (from lagged rolling calculations)
 model_data <- tidyr::drop_na(history)
+model_data$log_streams <- log1p(pmax(model_data$streams, 0))
 
 if (nrow(model_data) < 30) {
   warning("Less than 30 complete observations for modeling")
 }
 
 if (method == "lm") {
-  # Linear model with key features
+  # Strictly causal log-scale autoregressive model (prevents negative stream forecasts)
   model <- stats::lm(
-    streams ~ rolling_7day + rolling_14day + rolling_30day +
-      factor(day_of_week) + momentum_7_30 + pct_change_7,
+    log_streams ~ log_lag_1 + log_lag_7 + log_rolling_7day + log_rolling_14day +
+      log_rolling_30day + factor(day_of_week) + momentum_7_30 + pct_change_7,
     data = model_data
   )
 } else if (method == "gam") {
@@ -155,9 +170,8 @@ if (method == "lm") {
   }
 
   model <- mgcv::gam(
-    streams ~ s(rolling_7day) + s(rolling_30day) +
-      s(day_of_week, bs = "cc", k = 7) +
-      s(day_of_year, bs = "cc", k = 12),
+    log_streams ~ s(log_lag_1, k = 6) + s(log_rolling_7day, k = 6) + s(log_rolling_30day, k = 6) +
+      s(day_of_week, bs = "cc", k = 7),
     data = model_data
   )
 }
@@ -166,13 +180,15 @@ if (method == "lm") {
 attr(model, "track_id") <- unique(history$track_id)[1]
 attr(model, "last_date") <- max(history$date)
 attr(model, "method") <- method
+attr(model, "log_scale") <- TRUE
 
 model
 }
 
 #' Predict future streams
 #'
-#' Generates stream predictions for future dates.
+#' Generates recursive day-by-day stream predictions for future dates, updating
+#' lagged rolling averages and momentum dynamically at each horizon step.
 #'
 #' @param model Fitted model from build_projection_model()
 #' @param history Original history data (needed for feature calculation)
@@ -186,51 +202,92 @@ model
 #' forecast <- predict_streams(model, history, days_ahead = 14)
 #' }
 predict_streams <- function(model, history, days_ahead = 30) {
-# Prepare history if needed
-if (!"rolling_7day" %in% names(history)) {
-  history <- prepare_model_features(history)
+if ("country" %in% names(history)) {
+  history <- aggregate_global_streams(history)
 }
-
-# Get last known values
-last_row <- history[nrow(history), ]
+history <- dplyr::arrange(history, date)
 last_date <- max(history$date)
-
-# Generate future dates
 future_dates <- seq(last_date + 1, last_date + days_ahead, by = "day")
+future_cal <- create_temporal_features(future_dates)
 
-# Create future features
-future_features <- create_temporal_features(future_dates)
-
-# For rolling stats and lags, we need to use last known values
-# and potentially update as we predict forward
-future_features$rolling_7day <- last_row$rolling_7day
-future_features$rolling_14day <- last_row$rolling_14day
-future_features$rolling_30day <- last_row$rolling_30day
-future_features$momentum_7_30 <- last_row$momentum_7_30
-future_features$pct_change_7 <- last_row$pct_change_7
-
-# Make predictions
 method <- attr(model, "method")
+use_log <- isTRUE(attr(model, "log_scale"))
+buf <- as.numeric(history$streams)
+n_hist <- length(buf)
 
-if (method == "lm") {
-  pred <- stats::predict(model, newdata = future_features,
-                         interval = "prediction", level = 0.95)
-  tibble::tibble(
-    date = future_dates,
-    predicted_streams = pred[, "fit"],
-    lower_ci = pred[, "lwr"],
-    upper_ci = pred[, "upr"]
-  )
+preds <- numeric(days_ahead)
+lowers <- numeric(days_ahead)
+uppers <- numeric(days_ahead)
+
+# Residual sigma for proper prediction intervals (including GAM observation noise!)
+res_sd <- if (method == "lm") {
+  summary(model)$sigma
 } else {
-  # GAM prediction
-  pred <- stats::predict(model, newdata = future_features, se.fit = TRUE)
-  tibble::tibble(
-    date = future_dates,
-    predicted_streams = pred$fit,
-    lower_ci = pred$fit - 1.96 * pred$se.fit,
-    upper_ci = pred$fit + 1.96 * pred$se.fit
-  )
+  sqrt(max(model$sig2, stats::var(stats::residuals(model), na.rm = TRUE), na.rm = TRUE))
 }
+
+for (h in seq_len(days_ahead)) {
+  m <- length(buf)
+  l1 <- buf[m]
+  l2 <- if (m >= 2L) buf[m - 1L] else l1
+  l7 <- if (m >= 7L) buf[m - 6L] else l1
+  l8 <- if (m >= 8L) buf[m - 7L] else l7
+  r7 <- mean(buf[max(1L, m - 6L):m], na.rm = TRUE)
+  r14 <- mean(buf[max(1L, m - 13L):m], na.rm = TRUE)
+  r30 <- mean(buf[max(1L, m - 29L):m], na.rm = TRUE)
+
+  nd <- future_cal[h, , drop = FALSE]
+  nd$lag_1 <- l1; nd$lag_2 <- l2; nd$lag_7 <- l7; nd$lag_8 <- l8
+  nd$rolling_7day <- r7; nd$rolling_14day <- r14; nd$rolling_30day <- r30
+  nd$momentum_7_30 <- r7 / max(r30, 1)
+  nd$pct_change_1 <- (l1 - l2) / max(l2, 1)
+  nd$pct_change_7 <- (l1 - l8) / max(l8, 1)
+  nd$log_lag_1 <- log1p(max(l1, 0))
+  nd$log_lag_7 <- log1p(max(l7, 0))
+  nd$log_rolling_7day <- log1p(max(r7, 0))
+  nd$log_rolling_14day <- log1p(max(r14, 0))
+  nd$log_rolling_30day <- log1p(max(r30, 0))
+
+  if (method == "lm") {
+    pr <- stats::predict(model, newdata = nd, interval = "prediction", level = 0.95)
+    fit_h <- as.numeric(pr[1, "fit"])
+    lwr_h <- as.numeric(pr[1, "lwr"])
+    upr_h <- as.numeric(pr[1, "upr"])
+  } else {
+    pr <- stats::predict(model, newdata = nd, se.fit = TRUE)
+    fit_h <- as.numeric(pr$fit[1])
+    se_pred <- sqrt(as.numeric(pr$se.fit[1])^2 + res_sd^2)
+    lwr_h <- fit_h - 1.96 * se_pred
+    upr_h <- fit_h + 1.96 * se_pred
+  }
+
+  # Multi-step forecast uncertainty widens gently with horizon sqrt(h)
+  if (h > 1L) {
+    hw <- max((upr_h - lwr_h) / 2, res_sd) * sqrt(h)^0.5
+    lwr_h <- fit_h - hw
+    upr_h <- fit_h + hw
+  }
+
+  if (use_log) {
+    # Guard against runaway multi-step explosion by clamping log-space bounds
+    fit_h <- min(max(fit_h, 0), max(log1p(buf), na.rm = TRUE) + 2.0)
+    preds[h] <- max(0, expm1(fit_h))
+    lowers[h] <- max(0, expm1(lwr_h))
+    uppers[h] <- max(0, expm1(upr_h))
+  } else {
+    preds[h] <- max(0, fit_h)
+    lowers[h] <- max(0, lwr_h)
+    uppers[h] <- max(0, upr_h)
+  }
+  buf <- c(buf, preds[h])
+}
+
+tibble::tibble(
+  date = future_dates,
+  predicted_streams = preds,
+  lower_ci = lowers,
+  upper_ci = uppers
+)
 }
 
 #' Evaluate model performance

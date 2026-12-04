@@ -17,7 +17,8 @@ predict_streams(model, history, days_ahead = 30)
 tibble with date, predicted_streams, and confidence intervals
 }
 \description{
-Generates stream predictions for future dates.
+Generates recursive day-by-day stream predictions for future dates, updating
+lagged rolling averages and momentum dynamically at each horizon step.
 }
 \examples{
 \dontrun{

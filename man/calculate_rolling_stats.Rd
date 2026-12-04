@@ -4,12 +4,16 @@
 \alias{calculate_rolling_stats}
 \title{Calculate rolling statistics for stream history}
 \usage{
-calculate_rolling_stats(history, windows = c(7, 14, 30))
+calculate_rolling_stats(history, windows = c(7, 14, 30), lag_by = 0L)
 }
 \arguments{
 \item{history}{tibble with date and streams columns (from aggregate_global_streams)}
 
 \item{windows}{Vector of window sizes in days (default: c(7, 14, 30))}
+
+\item{lag_by}{Non-negative integer days to lag \code{streams} before computing
+rolling means (default \code{0L} for descriptive summaries; set \code{1L} for
+strictly causal forecasting features so day \code{t}'s target never enters day \code{t}).}
 }
 \value{
 tibble with additional rolling_Xday columns

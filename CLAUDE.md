@@ -69,8 +69,8 @@ inst/scripts/backfill_wayback.R → Wayback copies (one a day) of artists / glob
 | File | Purpose |
 |------|---------|
 | `scrape_track.R` | `scrape_track_history()`, `scrape_all_tracks()`, `get_track_metadata()`, `debug_track_page()` (live single requests, kept for the projection demo in `data-raw/`), plus `aggregate_global_streams()` |
-| `projection_models.R` | `calculate_rolling_stats()`, `create_temporal_features()`, `add_yoy_features()`, `build_projection_model()`, `predict_streams()`, `evaluate_model()`, `prepare_model_features()` |
-| `fetch_raw.R` | `fetch_raw()`, `fetch_raw_pages()`: one request, body saved untouched, manifest row, STOP on 429/403 (Stage 1) |
+| `projection_models.R` | `calculate_rolling_stats()`, `create_temporal_features()`, `add_yoy_features()`, `analyze_dow_patterns()`, `analyze_monthly_patterns()`, `analyze_seasonal_patterns()`, `build_projection_model()`, `predict_streams()` (recursive day-by-day rollout; models are fitted on a log scale, `attr(model, "log_scale")`), `evaluate_model()`, `prepare_model_features()` |
+| `fetch_raw.R` | `fetch_raw()`, `fetch_raw_pages()`, `parse_index_country_codes()`: one request, body saved untouched, manifest row, STOP on 429/403 (Stage 1) |
 | `parse_raw.R` | `parse_raw_file()` and the page parsers (every layout back to 2016), `assert_coverage()` (Stage 2-3) |
 | `db.R` | `kworb_db_summary()` |
 | `asof.R` | `kworb_artist_snapshots()` (load `artist_snapshot` from `data/db` + `data/db_wayback`), `kworb_asof()` (plan 3.4: an artist's total or window streams as of a day, strict on `captured_at`; method exact / last_before / interpolated / not_listed / missing; cut-off copies never read as "not listed") |

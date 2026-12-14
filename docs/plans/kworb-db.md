@@ -1,7 +1,7 @@
 # kworb database: audit and design
 
 Written 5 Nov 2026 (Sydney) after Pete asked: "can we fix and improve kworb ... should we be creating a db of kworb data?"
-Status: design only. Nothing in this repo was changed except this file.
+Status as at 11 Dec 2026: stages 1 to 4 done, Stage 5 (housekeeping) open (see section 4). Written as a design only; the old scrape path described in section 1 was retired on 18 Nov 2026.
 
 Answer in one line: yes, build a database, but its job is different from what the package does today. kworb.net keeps almost no history itself (the longest daily window on any page is 31 days), so the database has to be built by taking dated snapshots of every page type every day, forward from now, and backfilling the past from the Wayback Machine. Every day not captured is lost for good.
 
@@ -13,9 +13,9 @@ Requests made: 12 to kworb.net (one each), 6 to the Wayback CDX API, all with a 
 
 ## 1. What the package does today, and what is wrong with it
 
-### 1.1 Defects (still live unless marked)
+### 1.1 Defects (historical: as found on 5 Nov 2026)
 
-All are live on `dev` (HEAD 6a881aa) and in the running daily workflow on `master`.
+These were live on `dev` (HEAD 6a881aa) and in the running daily workflow on `master` when the audit was written. The old scrape path they describe (`scrape_chart.R`, `data_storage.R`, `data_releases.R`, `daily_scrape.R`, `daily-scrape.yml`) was deleted on 18 Nov 2026 (Stage 4), so defects located only in those files are no longer live. Not checked here: which of the remaining rows (for example D18) are still open.
 
 | # | Defect | Where | Evidence |
 |---|--------|-------|----------|

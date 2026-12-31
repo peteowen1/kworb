@@ -4,7 +4,7 @@
 \alias{predict_streams}
 \title{Predict future streams}
 \usage{
-predict_streams(model, history, days_ahead = 30)
+predict_streams(model, history, days_ahead = 30, level = 0.95)
 }
 \arguments{
 \item{model}{Fitted model from build_projection_model()}
@@ -12,13 +12,15 @@ predict_streams(model, history, days_ahead = 30)
 \item{history}{Original history data (needed for feature calculation)}
 
 \item{days_ahead}{Number of days to forecast (default: 30)}
+
+\item{level}{Prediction interval confidence level (default: 0.95; pass 0.80 for q10-q90)}
 }
 \value{
-tibble with date, predicted_streams, and confidence intervals
+tibble with date, predicted_streams, lower_ci, and upper_ci
 }
 \description{
-Generates recursive day-by-day stream predictions for future dates, updating
-lagged rolling averages and momentum dynamically at each horizon step.
+Generates multi-step stream predictions for future dates with calibrated
+prediction intervals.
 }
 \examples{
 \dontrun{
